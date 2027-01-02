@@ -8,6 +8,7 @@ use App\Models\Certificate;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\View\View;
 
 class CertificateController extends Controller
@@ -65,20 +66,38 @@ class CertificateController extends Controller
         ]);
 
         $expected = $certificate->expectedRecipientEmail();
-        if ($expected !== null && strtolower(trim($validated['email'])) !== $expected) {
+        $normalizedEmail = strtolower(trim($validated['email']));
+
+        if ($expected === null) {
+            return redirect()->back()->with(
+                'error',
+                'Pengiriman email dinonaktifkan untuk sertifikat tanpa email terdaftar. Silakan unduh langsung file PNG/PDF atau hubungi panitia HIMATIF.'
+            );
+        }
+
+        if ($normalizedEmail !== $expected) {
             return redirect()->back()->with(
                 'error',
                 'Alamat email tujuan harus sesuai dengan email terdaftar milik penerima sertifikat.'
             );
         }
 
+        $throttleKey = 'cert-email:'.$certificate->id.':'.sha1($normalizedEmail);
+        if (RateLimiter::tooManyAttempts($throttleKey, 3)) {
+            return redirect()->back()->with(
+                'error',
+                'Terlalu banyak permintaan pengiriman email untuk sertifikat ini. Silakan tunggu beberapa menit.'
+            );
+        }
+        RateLimiter::hit($throttleKey, 600);
+
         try {
             $certificate->loadMissing('template');
-            Mail::to($validated['email'])->send(new CertificateMail($certificate));
+            Mail::to($normalizedEmail)->send(new CertificateMail($certificate));
 
             return redirect()->back()->with(
                 'success',
-                "E-Sertifikat \"{$certificate->title}\" berhasil dikirim ke {$validated['email']}."
+                "E-Sertifikat \"{$certificate->title}\" berhasil dikirim ke {$normalizedEmail}."
             );
         } catch (\Throwable $e) {
             report($e);
