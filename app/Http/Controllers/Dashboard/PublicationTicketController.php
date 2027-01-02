@@ -6,6 +6,7 @@ use App\Enums\ProkerAssignmentStatus;
 use App\Enums\ProkerMemberLevel;
 use App\Enums\PublicationTicketStatus;
 use App\Http\Controllers\Controller;
+use App\Models\Period;
 use App\Models\Proker;
 use App\Models\PublicationSchedule;
 use App\Models\PublicationTicket;
@@ -49,10 +50,11 @@ class PublicationTicketController extends Controller
             ])
             ->when(! $canSeeAll, fn ($q) => $q->whereIn('proker_id', $myProkerIds))
             ->when($search !== '', function ($q) use ($search): void {
-                $q->where(function ($sub) use ($search): void {
-                    $sub->where('title', 'like', "%{$search}%")
-                        ->orWhere('content_type', 'like', "%{$search}%")
-                        ->orWhereHas('proker', fn ($p) => $p->where('name', 'like', "%{$search}%"));
+                $pattern = '%'.addcslashes($search, '%_\\').'%';
+                $q->where(function ($sub) use ($pattern): void {
+                    $sub->whereRaw("title LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereRaw("content_type LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereHas('proker', fn ($p) => $p->whereRaw("name LIKE ? ESCAPE '\\'", [$pattern]));
                 });
             })
             ->when($prokerId, fn ($q) => $q->where('proker_id', (int) $prokerId))
@@ -213,11 +215,15 @@ class PublicationTicketController extends Controller
                         $linkedScheduleCount = 1;
 
                         $normalizedNotes = mb_strtolower(trim((string) $schedule->notes));
-                        if ($normalizedNotes !== '') {
+                        if ($normalizedNotes !== '' && $schedule->publish_date) {
                             $linkedScheduleCount += PublicationSchedule::query()
                                 ->where('proker_id', $proker->id)
                                 ->where('id', '!=', $schedule->id)
                                 ->whereNull('ticket_id')
+                                ->whereBetween('publish_date', [
+                                    $schedule->publish_date->copy()->subDays(14)->toDateString(),
+                                    $schedule->publish_date->copy()->addDays(14)->toDateString(),
+                                ])
                                 ->whereRaw('LOWER(TRIM(notes)) = ?', [$normalizedNotes])
                                 ->update(['ticket_id' => $created->id]);
                         }
@@ -273,20 +279,27 @@ class PublicationTicketController extends Controller
             ]);
         }
 
-        $from = $ticket->status->value;
-        $ticket->update([
-            'script_content' => $scriptText !== '' ? $scriptText : null,
-            'script_url' => $scriptUrl !== '' ? $scriptUrl : null,
-            'status' => PublicationTicketStatus::ReviewMedsos,
-        ]);
+        $ticket = DB::transaction(function () use ($ticket, $user, $scriptText, $scriptUrl, $validated): PublicationTicket {
+            $locked = PublicationTicket::query()->lockForUpdate()->findOrFail($ticket->id);
+            abort_unless($locked->userCanSubmitScript($user), 403, 'Anda tidak memiliki izin mengajukan skrip pada tiket ini.');
 
-        $ticket->logs()->create([
-            'user_id' => $user->id,
-            'action' => 'submitted_script',
-            'from_status' => $from,
-            'to_status' => PublicationTicketStatus::ReviewMedsos->value,
-            'note' => trim((string) ($validated['note'] ?? '')) ?: 'Skrip diajukan ke Review Medsos.',
-        ]);
+            $from = $locked->status->value;
+            $locked->update([
+                'script_content' => $scriptText !== '' ? $scriptText : null,
+                'script_url' => $scriptUrl !== '' ? $scriptUrl : null,
+                'status' => PublicationTicketStatus::ReviewMedsos,
+            ]);
+
+            $locked->logs()->create([
+                'user_id' => $user->id,
+                'action' => 'submitted_script',
+                'from_status' => $from,
+                'to_status' => PublicationTicketStatus::ReviewMedsos->value,
+                'note' => trim((string) ($validated['note'] ?? '')) ?: 'Skrip diajukan ke Review Medsos.',
+            ]);
+
+            return $locked;
+        });
 
         $notifications->notifyTicketStageChanged($ticket->load('proker', 'creator'), $user, trim((string) ($validated['note'] ?? '')) ?: null);
 
@@ -309,20 +322,27 @@ class PublicationTicketController extends Controller
             'design_url.url' => 'Tautan desain harus diawali dengan http:// atau https://.',
         ]);
 
-        $from = $ticket->status->value;
-        $ticket->update([
-            'design_url' => trim($validated['design_url']),
-            'design_note' => trim((string) ($validated['design_note'] ?? '')) ?: null,
-            'status' => PublicationTicketStatus::ReviewMedfo,
-        ]);
+        $ticket = DB::transaction(function () use ($ticket, $user, $validated): PublicationTicket {
+            $locked = PublicationTicket::query()->lockForUpdate()->findOrFail($ticket->id);
+            abort_unless($locked->userCanSubmitDesign($user), 403, 'Anda tidak memiliki izin mengunggah tautan desain pada tiket ini.');
 
-        $ticket->logs()->create([
-            'user_id' => $user->id,
-            'action' => 'submitted_design',
-            'from_status' => $from,
-            'to_status' => PublicationTicketStatus::ReviewMedfo->value,
-            'note' => trim((string) ($validated['design_note'] ?? '')) ?: 'Desain dikirim ke Review Medfo.',
-        ]);
+            $from = $locked->status->value;
+            $locked->update([
+                'design_url' => trim($validated['design_url']),
+                'design_note' => trim((string) ($validated['design_note'] ?? '')) ?: null,
+                'status' => PublicationTicketStatus::ReviewMedfo,
+            ]);
+
+            $locked->logs()->create([
+                'user_id' => $user->id,
+                'action' => 'submitted_design',
+                'from_status' => $from,
+                'to_status' => PublicationTicketStatus::ReviewMedfo->value,
+                'note' => trim((string) ($validated['design_note'] ?? '')) ?: 'Desain dikirim ke Review Medfo.',
+            ]);
+
+            return $locked;
+        });
 
         $notifications->notifyTicketStageChanged($ticket->load('proker', 'creator'), $user, trim((string) ($validated['design_note'] ?? '')) ?: null);
 
@@ -638,9 +658,14 @@ class PublicationTicketController extends Controller
     public function destroy(Request $request, PublicationTicket $ticket): RedirectResponse
     {
         $user = $request->user();
+        $isFinalStage = in_array($ticket->status, [
+            PublicationTicketStatus::ReadyToPublish,
+            PublicationTicketStatus::Published,
+        ], true);
+
         $canDelete = $user->isAdmin()
             || $user->isBphUmum()
-            || $user->isBphProker($ticket->proker)
+            || (! $isFinalStage && $user->isBphProker($ticket->proker))
             || ((int) $ticket->created_by === (int) $user->id && $ticket->status === PublicationTicketStatus::DraftScript);
 
         abort_unless($canDelete, 403, 'Anda tidak dapat menghapus tiket publikasi ini.');
@@ -658,9 +683,20 @@ class PublicationTicketController extends Controller
      */
     private function accessibleProkerIds(User $user): array
     {
+        $activePeriodId = Period::query()->where('is_active', true)->value('id');
+
         return $user->prokerAssignments()
             ->where('status', ProkerAssignmentStatus::Ditetapkan)
             ->visibleToParticipant($user)
+            ->whereHas('proker', function ($query) use ($activePeriodId): void {
+                $query->where('status', true);
+                if ($activePeriodId !== null) {
+                    $query->where(function ($periodQuery) use ($activePeriodId): void {
+                        $periodQuery->where('period_id', $activePeriodId)
+                            ->orWhereNull('period_id');
+                    });
+                }
+            })
             ->where(function ($query): void {
                 $query->where('level', ProkerMemberLevel::BphProker)
                     ->orWhere(function ($coQuery): void {
