@@ -1019,25 +1019,8 @@ class CustomFormController extends Controller
             return null;
         }
 
-        $titles = (array) $request->input('proker_timeline_titles', []);
-        $starts = (array) $request->input('proker_timeline_starts', []);
-        $ends = (array) $request->input('proker_timeline_ends', []);
-        $timeline = [];
-
-        foreach ($titles as $idx => $title) {
-            $cleanTitle = trim((string) $title);
-            if ($cleanTitle === '') {
-                continue;
-            }
-            $timeline[] = [
-                $cleanTitle,
-                trim((string) ($starts[$idx] ?? '')),
-                trim((string) ($ends[$idx] ?? '')),
-            ];
-        }
-
         return [
-            'timeline' => $timeline,
+            'timeline' => $this->validateAndBuildTimeline($request),
             'is_timeline_open' => $request->boolean('proker_is_timeline_open'),
         ];
     }
@@ -1053,27 +1036,52 @@ class CustomFormController extends Controller
             return;
         }
 
-        $titles = (array) $request->input('proker_timeline_titles', []);
-        $starts = (array) $request->input('proker_timeline_starts', []);
-        $ends = (array) $request->input('proker_timeline_ends', []);
-        $timeline = [];
-
-        foreach ($titles as $idx => $title) {
-            $cleanTitle = trim((string) $title);
-            if ($cleanTitle === '') {
-                continue;
-            }
-            $timeline[] = [
-                $cleanTitle,
-                trim((string) ($starts[$idx] ?? '')),
-                trim((string) ($ends[$idx] ?? '')),
-            ];
-        }
+        $timeline = $this->validateAndBuildTimeline($request);
 
         $proker->update([
             'timeline' => $timeline !== [] ? $timeline : null,
             'is_timeline_open' => $request->boolean('proker_is_timeline_open'),
         ]);
+    }
+
+    /**
+     * @return array<int, array{0: string, 1: string, 2: string}>
+     */
+    private function validateAndBuildTimeline(Request $request): array
+    {
+        $validated = $request->validate([
+            'proker_timeline_titles' => ['nullable', 'array', 'max:20'],
+            'proker_timeline_titles.*' => ['nullable', 'string', 'max:120'],
+            'proker_timeline_starts' => ['nullable', 'array', 'max:20'],
+            'proker_timeline_starts.*' => ['nullable', 'date_format:Y-m-d'],
+            'proker_timeline_ends' => ['nullable', 'array', 'max:20'],
+            'proker_timeline_ends.*' => ['nullable', 'date_format:Y-m-d'],
+        ]);
+
+        $titles = $validated['proker_timeline_titles'] ?? [];
+        $starts = $validated['proker_timeline_starts'] ?? [];
+        $ends = $validated['proker_timeline_ends'] ?? [];
+        $timeline = [];
+
+        foreach ($titles as $idx => $title) {
+            $cleanTitle = trim((string) $title);
+            $start = trim((string) ($starts[$idx] ?? ''));
+            $end = trim((string) ($ends[$idx] ?? ''));
+
+            if ($cleanTitle === '') {
+                continue;
+            }
+
+            if ($start !== '' && $end !== '' && $end < $start) {
+                throw ValidationException::withMessages([
+                    "proker_timeline_ends.{$idx}" => "Tanggal selesai untuk tahap \"{$cleanTitle}\" tidak boleh sebelum tanggal mulai.",
+                ]);
+            }
+
+            $timeline[] = [$cleanTitle, $start, $end];
+        }
+
+        return $timeline;
     }
 
     /**
