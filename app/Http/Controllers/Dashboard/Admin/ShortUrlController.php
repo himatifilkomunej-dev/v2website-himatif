@@ -6,6 +6,7 @@ use App\Enums\ProkerAssignmentStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Proker;
 use App\Models\ShortUrl;
+use App\Support\SqlLike;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -26,12 +27,11 @@ class ShortUrlController extends Controller
         $shortUrls = (clone $baseQuery)
             ->with(['creator', 'proker.period'])
             ->when($search !== '', function ($q) use ($search): void {
-                $pattern = '%'.addcslashes($search, '%_\\').'%';
-                $q->where(function ($sub) use ($pattern): void {
-                    $sub->whereRaw("code LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("title LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("original_url LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereHas('proker', fn ($p) => $p->whereRaw("name LIKE ? ESCAPE '\\'", [$pattern]));
+                $q->where(function ($sub) use ($search): void {
+                    SqlLike::whereContains($sub, 'code', $search);
+                    SqlLike::orWhereContains($sub, 'title', $search);
+                    SqlLike::orWhereContains($sub, 'original_url', $search);
+                    $sub->orWhereHas('proker', fn ($p) => SqlLike::whereContains($p, 'name', $search));
                 });
             })
             ->latest('id')

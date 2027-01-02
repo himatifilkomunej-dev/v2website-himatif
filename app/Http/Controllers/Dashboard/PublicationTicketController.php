@@ -13,6 +13,7 @@ use App\Models\PublicationTicket;
 use App\Models\PublicationTicketReaction;
 use App\Models\User;
 use App\Services\NotificationService;
+use App\Support\SqlLike;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -50,11 +51,10 @@ class PublicationTicketController extends Controller
             ])
             ->when(! $canSeeAll, fn ($q) => $q->whereIn('proker_id', $myProkerIds))
             ->when($search !== '', function ($q) use ($search): void {
-                $pattern = '%'.addcslashes($search, '%_\\').'%';
-                $q->where(function ($sub) use ($pattern): void {
-                    $sub->whereRaw("title LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("content_type LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereHas('proker', fn ($p) => $p->whereRaw("name LIKE ? ESCAPE '\\'", [$pattern]));
+                $q->where(function ($sub) use ($search): void {
+                    SqlLike::whereContains($sub, 'title', $search);
+                    SqlLike::orWhereContains($sub, 'content_type', $search);
+                    $sub->orWhereHas('proker', fn ($p) => SqlLike::whereContains($p, 'name', $search));
                 });
             })
             ->when($prokerId, fn ($q) => $q->where('proker_id', (int) $prokerId))

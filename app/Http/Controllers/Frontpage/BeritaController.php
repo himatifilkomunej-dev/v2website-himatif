@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Frontpage;
 
 use App\Http\Controllers\Controller;
 use App\Models\Post;
+use App\Support\SqlLike;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -17,10 +18,9 @@ class BeritaController extends Controller
             ->with('category')
             ->published()
             ->when($search !== '', function ($query) use ($search): void {
-                $pattern = '%'.addcslashes($search, '%_\\').'%';
-                $query->where(function ($sub) use ($pattern): void {
-                    $sub->whereRaw("title LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("body LIKE ? ESCAPE '\\'", [$pattern]);
+                $query->where(function ($sub) use ($search): void {
+                    SqlLike::whereContains($sub, 'title', $search);
+                    SqlLike::orWhereContains($sub, 'body', $search);
                 });
             })
             ->latest('published_at')

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Frontpage;
 use App\Http\Controllers\Controller;
 use App\Mail\CertificateMail;
 use App\Models\Certificate;
+use App\Support\SqlLike;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
@@ -16,21 +17,19 @@ class CertificateController extends Controller
     public function index(Request $request): View
     {
         $query = trim((string) $request->query('q', ''));
-        $cleanQuery = trim(str_replace(['%', '_', '\\'], '', $query));
+        $cleanQuery = trim(SqlLike::stripWildcards($query));
         $certificates = collect();
 
         if (mb_strlen($cleanQuery) >= 3) {
-            $pattern = '%'.addcslashes($query, '%_\\').'%';
-
             $certificates = Certificate::query()
                 ->with(['proker:id,name', 'template'])
-                ->where(function ($q) use ($pattern): void {
-                    $q->whereRaw("nim LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("recipient_name LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("recipient_role LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("institution LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("certificate_number LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("title LIKE ? ESCAPE '\\'", [$pattern]);
+                ->where(function ($q) use ($query): void {
+                    SqlLike::whereContains($q, 'nim', $query);
+                    SqlLike::orWhereContains($q, 'recipient_name', $query);
+                    SqlLike::orWhereContains($q, 'recipient_role', $query);
+                    SqlLike::orWhereContains($q, 'institution', $query);
+                    SqlLike::orWhereContains($q, 'certificate_number', $query);
+                    SqlLike::orWhereContains($q, 'title', $query);
                 })
                 ->latest('issued_at')
                 ->latest('id')

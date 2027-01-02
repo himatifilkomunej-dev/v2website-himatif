@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Frontpage;
 
 use App\Http\Controllers\Controller;
 use App\Models\NimRecord;
+use App\Support\SqlLike;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -14,18 +15,15 @@ class NimCheckerController extends Controller
         $query = trim((string) $request->query('q', ''));
         $limit = max(8, min(24, (int) $request->query('limit', 8)));
 
-        $cleanQuery = str_replace(['%', '_', '\\'], '', $query);
+        $cleanQuery = SqlLike::stripWildcards($query);
         $nims = collect();
         $hasMore = false;
 
         if (mb_strlen(trim($cleanQuery)) >= 4) {
-            $escaped = addcslashes($query, '%_\\');
-            $pattern = "%{$escaped}%";
-
             $baseQuery = NimRecord::query()
-                ->where(function ($sub) use ($pattern): void {
-                    $sub->whereRaw("nim LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("name LIKE ? ESCAPE '\\'", [$pattern]);
+                ->where(function ($sub) use ($query): void {
+                    SqlLike::whereContains($sub, 'nim', $query);
+                    SqlLike::orWhereContains($sub, 'name', $query);
                 })
                 ->orderBy('nim');
 

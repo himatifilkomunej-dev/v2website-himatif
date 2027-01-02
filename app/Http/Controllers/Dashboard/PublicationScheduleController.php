@@ -11,6 +11,7 @@ use App\Models\PublicationSchedule;
 use App\Models\PublicationTicket;
 use App\Models\User;
 use App\Services\NotificationService;
+use App\Support\SqlLike;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -59,12 +60,11 @@ class PublicationScheduleController extends Controller
                 'ticket:id,proker_id,title,status,content_type,script_content,script_url,design_url,design_note,published_url',
             ])
             ->when($search !== '', function ($q) use ($search): void {
-                $pattern = '%'.addcslashes($search, '%_\\').'%';
-                $q->where(function ($sub) use ($pattern): void {
-                    $sub->whereRaw("notes LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("content_type LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereHas('proker', fn ($p) => $p->whereRaw("name LIKE ? ESCAPE '\\'", [$pattern]))
-                        ->orWhereHas('ticket', fn ($t) => $t->whereRaw("title LIKE ? ESCAPE '\\'", [$pattern]));
+                $q->where(function ($sub) use ($search): void {
+                    SqlLike::whereContains($sub, 'notes', $search);
+                    SqlLike::orWhereContains($sub, 'content_type', $search);
+                    $sub->orWhereHas('proker', fn ($p) => SqlLike::whereContains($p, 'name', $search))
+                        ->orWhereHas('ticket', fn ($t) => SqlLike::whereContains($t, 'title', $search));
                 });
             })
             ->when($channel !== '', fn ($q) => $q->where('channel', $channel))

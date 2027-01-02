@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Dashboard\Admin;
 use App\Enums\StudentStatus;
 use App\Http\Controllers\Controller;
 use App\Models\NimRecord;
+use App\Support\SqlLike;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -25,11 +26,10 @@ class NimRecordController extends Controller
 
         $records = NimRecord::query()
             ->when($search !== '', function ($q) use ($search): void {
-                $pattern = '%'.addcslashes($search, '%_\\').'%';
-                $q->where(function ($sub) use ($pattern): void {
-                    $sub->whereRaw("nim LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("name LIKE ? ESCAPE '\\'", [$pattern])
-                        ->orWhereRaw("angkatan LIKE ? ESCAPE '\\'", [$pattern]);
+                $q->where(function ($sub) use ($search): void {
+                    SqlLike::whereContains($sub, 'nim', $search);
+                    SqlLike::orWhereContains($sub, 'name', $search);
+                    SqlLike::orWhereContains($sub, 'angkatan', $search);
                 });
             })
             ->when($statusFilter !== '', fn ($q) => $q->where('status', $statusFilter))

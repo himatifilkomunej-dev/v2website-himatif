@@ -9,6 +9,7 @@ use App\Models\Post;
 use App\Services\DocxToHtmlService;
 use App\Services\ImageOptimizerService;
 use App\Services\PostContentService;
+use App\Support\SqlLike;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -30,8 +31,7 @@ class PostController extends Controller
         $posts = Post::query()
             ->with(['category', 'user'])
             ->when($search !== '', function ($q) use ($search): void {
-                $pattern = '%'.addcslashes($search, '%_\\').'%';
-                $q->whereRaw("title LIKE ? ESCAPE '\\'", [$pattern]);
+                SqlLike::whereContains($q, 'title', $search);
             })
             ->when($statusFilter !== null && $statusFilter !== '', fn ($q) => $q->where('status', (int) $statusFilter))
             ->latest('id')
