@@ -207,7 +207,23 @@ class PublicFormController extends Controller
             $payloadToSend = $webhookPayload;
             dispatch(static function () use ($webhookUrl, $payloadToSend): void {
                 try {
-                    Http::timeout(5)->post($webhookUrl, $payloadToSend);
+                    Http::timeout(5)
+                        ->withOptions([
+                            'allow_redirects' => [
+                                'max' => 3,
+                                'protocols' => ['https'],
+                                'on_redirect' => static function ($req, $res, $uri): void {
+                                    $host = strtolower(rtrim((string) $uri->getHost(), '.'));
+                                    $allowed = $host === 'google.com'
+                                        || str_ends_with($host, '.google.com')
+                                        || str_ends_with($host, '.googleusercontent.com');
+                                    if (! $allowed) {
+                                        throw new \RuntimeException('Redirect webhook ke host non-Google ditolak.');
+                                    }
+                                },
+                            ],
+                        ])
+                        ->post($webhookUrl, $payloadToSend);
                 } catch (Throwable $e) {
                     report($e);
                 }

@@ -163,6 +163,15 @@ class PostContentService
                     'allow_redirects' => [
                         'max' => 3,
                         'protocols' => ['https'],
+                        'on_redirect' => static function ($req, $res, $uri): void {
+                            $host = strtolower(rtrim((string) $uri->getHost(), '.'));
+                            $allowed = $host === 'google.com'
+                                || str_ends_with($host, '.google.com')
+                                || str_ends_with($host, '.googleusercontent.com');
+                            if (! $allowed) {
+                                throw new \RuntimeException('Redirect Google Docs ke host non-Google ditolak.');
+                            }
+                        },
                     ],
                 ])
                 ->get($exportUrl);
