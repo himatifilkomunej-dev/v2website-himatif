@@ -12,16 +12,20 @@ class NimCheckerController extends Controller
     public function index(Request $request): View
     {
         $query = trim((string) $request->query('q', ''));
-        $limit = max(8, min(100, (int) $request->query('limit', 8)));
+        $limit = max(8, min(24, (int) $request->query('limit', 8)));
 
+        $cleanQuery = str_replace(['%', '_', '\\'], '', $query);
         $nims = collect();
         $hasMore = false;
 
-        if ($query !== '') {
+        if (mb_strlen(trim($cleanQuery)) >= 4) {
+            $escaped = addcslashes($query, '%_\\');
+            $pattern = "%{$escaped}%";
+
             $baseQuery = NimRecord::query()
-                ->where(function ($sub) use ($query): void {
-                    $sub->where('nim', 'like', "%{$query}%")
-                        ->orWhere('name', 'like', "%{$query}%");
+                ->where(function ($sub) use ($pattern): void {
+                    $sub->whereRaw("nim LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereRaw("name LIKE ? ESCAPE '\\'", [$pattern]);
                 })
                 ->orderBy('nim');
 
