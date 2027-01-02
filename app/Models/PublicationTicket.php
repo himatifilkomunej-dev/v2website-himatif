@@ -254,31 +254,6 @@ class PublicationTicket extends Model
     /**
      * @param  array<int, string>  $keywords
      */
-    private function userInProkerDivisionKeywords(User $user, array $keywords): bool
-    {
-        $membership = $this->proker->prokerUsers()
-            ->with('prokerDivision')
-            ->where('user_id', $user->id)
-            ->where('status', ProkerAssignmentStatus::Ditetapkan)
-            ->first();
-
-        if (! $membership || ! $membership->prokerDivision) {
-            return false;
-        }
-
-        $haystack = mb_strtolower($membership->prokerDivision->name.' '.$membership->prokerDivision->slug);
-        foreach ($keywords as $kw) {
-            if (str_contains($haystack, $kw)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * @param  array<int, string>  $keywords
-     */
     private function userIsCoInProkerDivisionKeywords(User $user, array $keywords): bool
     {
         return self::hasCoInProkerKeywords($user, $this->proker, $keywords);
@@ -287,8 +262,17 @@ class PublicationTicket extends Model
     /**
      * @param  array<int, string>  $keywords
      */
-    private static function hasCoInProkerKeywords(User $user, Proker $proker, array $keywords): bool
+    private static function hasCoInProkerKeywords(User $user, ?Proker $proker, array $keywords): bool
     {
+        if (! $proker || ! $proker->status) {
+            return false;
+        }
+
+        $activePeriodId = Period::query()->where('is_active', true)->value('id');
+        if ($activePeriodId !== null && $proker->period_id !== null && (int) $proker->period_id !== (int) $activePeriodId) {
+            return false;
+        }
+
         $membership = $proker->prokerUsers()
             ->with('prokerDivision')
             ->where('user_id', $user->id)
