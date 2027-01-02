@@ -258,11 +258,26 @@ class SimpleXlsxExportService
 
             return [
                 'type' => $resolvedType,
-                'value' => $resolvedType === 'text' ? (string) $value : (is_numeric($value) ? (float) $value : 0),
+                'value' => $resolvedType === 'text'
+                    ? $this->neutralizeFormulaPrefix((string) $value)
+                    : (is_numeric($value) ? (float) $value : 0),
             ];
         }
 
-        return ['type' => 'text', 'value' => (string) ($cellDef ?? '')];
+        return ['type' => 'text', 'value' => $this->neutralizeFormulaPrefix((string) ($cellDef ?? ''))];
+    }
+
+    /**
+     * Neutralize spreadsheet formula prefixes (=, +, @, tab, CR, or - followed by non-space)
+     * while keeping lone '-' placeholders and bulleted '- ' item labels readable.
+     */
+    private function neutralizeFormulaPrefix(string $value): string
+    {
+        if ($value !== '' && preg_match('/^(?:[=+@\t\r]|-[^\s])/', $value)) {
+            return "'".$value;
+        }
+
+        return $value;
     }
 
     private function buildSingleBannerRow(int $rowNum, int $colCount, string $text, int $style, int $height): string
