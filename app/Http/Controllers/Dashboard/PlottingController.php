@@ -531,10 +531,15 @@ class PlottingController extends Controller
         }
 
         foreach ($validated['quotas'] as $divisionId => $quota) {
+            $validDivision = ProkerDivision::query()->forProker($proker->id)->find((int) $divisionId);
+            if (! $validDivision) {
+                continue;
+            }
+
             ProkerDivisionQuota::query()->updateOrCreate(
                 [
                     'proker_id' => $proker->id,
-                    'proker_division_id' => (int) $divisionId,
+                    'proker_division_id' => $validDivision->id,
                 ],
                 [
                     'quota' => (int) ($quota ?? 0),
@@ -1338,7 +1343,10 @@ class PlottingController extends Controller
         $window = $period ? PlottingWindow::query()->where('period_id', $period->id)->first() : null;
         $stage = $window ? $window->stage() : PlottingWindow::STAGE_NOT_STARTED;
         $targetUser = $prokerUser->user_id ? User::query()->find($prokerUser->user_id) : null;
-        $division = ProkerDivision::query()->findOrFail($validated['proker_division_id']);
+        $division = ProkerDivision::query()->forProker($targetProker->id)->find($validated['proker_division_id']);
+        if (! $division) {
+            return $this->plottingErrorResponse($request, 'Divisi SIE yang dipilih tidak tersedia untuk proker tujuan.');
+        }
         $newStatus = ProkerAssignmentStatus::from($validated['status']);
         $level = $division->is_bph_proker
             ? ProkerMemberLevel::BphProker
@@ -1662,7 +1670,10 @@ class PlottingController extends Controller
 
         $targetUser = User::query()->findOrFail((int) $validated['user_id']);
         $targetProker = Proker::query()->findOrFail((int) $validated['proker_id']);
-        $division = ProkerDivision::query()->findOrFail((int) $validated['proker_division_id']);
+        $division = ProkerDivision::query()->forProker($targetProker->id)->find($validated['proker_division_id']);
+        if (! $division) {
+            return $this->plottingErrorResponse($request, 'Divisi SIE yang dipilih tidak tersedia untuk proker tujuan.');
+        }
 
         if (! $targetProker->status) {
             return $this->plottingErrorResponse($request, 'Proker tujuan sedang tidak aktif.');
@@ -1916,7 +1927,7 @@ class PlottingController extends Controller
                             ->orWhereNull('period_id');
                     })
                     ->find((int) $item['proker_id']);
-                $division = ProkerDivision::query()->find((int) $item['proker_division_id']);
+                $division = $proker ? ProkerDivision::query()->forProker($proker->id)->find((int) $item['proker_division_id']) : null;
 
                 if (! $user || ! $proker || ! $division || $division->is_bph_proker) {
                     $skipped++;

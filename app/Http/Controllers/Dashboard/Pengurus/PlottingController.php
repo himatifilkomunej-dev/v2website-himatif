@@ -570,13 +570,17 @@ class PlottingController extends Controller
                 return "Divisi {$division->name} tidak dibuka pada proker {$proker->name}.";
             }
 
-            $alreadyInProker = ProkerUser::query()
+            $existingInProker = ProkerUser::query()
                 ->where('proker_id', $proker->id)
                 ->where('user_id', $user->id)
                 ->whereIn('status', [ProkerAssignmentStatus::Diajukan, ProkerAssignmentStatus::Ditetapkan])
-                ->exists();
+                ->first();
 
-            if ($alreadyInProker) {
+            if ($existingInProker) {
+                if ($existingInProker->status === ProkerAssignmentStatus::Ditetapkan && ! $existingInProker->isVisibleToParticipant($user)) {
+                    return "Proker {$proker->name} sedang dalam proses pemetaan BPH Inti dan tidak dapat diajukan ulang.";
+                }
+
                 return "Anda sudah terdaftar atau mengajukan diri pada proker {$proker->name}.";
             }
 
