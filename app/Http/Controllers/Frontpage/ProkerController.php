@@ -59,6 +59,7 @@ class ProkerController extends Controller
     public function show(string $identifier): View
     {
         $proker = Proker::query()
+            ->active()
             ->with([
                 'division',
                 'prokerUsers' => fn ($q) => $q
