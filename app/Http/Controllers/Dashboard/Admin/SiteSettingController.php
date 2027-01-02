@@ -24,7 +24,7 @@ class SiteSettingController extends Controller
     /**
      * @var array<int, string>
      */
-    private const RESTRICTED_KEYS = ['webpush_vapid_keys', 'ithings_store_settings'];
+    private const RESTRICTED_KEYS = ['webpush_vapid_keys', 'ithings_store_settings', SiteSetting::HOME_BPH_PHOTOS_KEY];
 
     public function index(): View
     {
@@ -184,6 +184,8 @@ class SiteSettingController extends Controller
             'label' => $validated['label'],
             'data' => $sanitized,
         ]);
+
+        ActivityLogger::record('site_setting.update', "Memperbarui pengaturan situs \"{$siteSetting->label}\" ({$siteSetting->key}) [JSON].", $siteSetting);
 
         return redirect()->route('dashboard.admin.site-settings.index')->with([
             'type' => 'success',
