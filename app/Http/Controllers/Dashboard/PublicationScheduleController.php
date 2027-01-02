@@ -39,6 +39,18 @@ class PublicationScheduleController extends Controller
             ? (string) $request->query('status')
             : '';
 
+        $canSeeAll = $user->isAdmin() || $user->isBphUmum() || $user->isPemtek() || $user->isMedsos() || $user->isMedfo();
+        $prokers = Proker::query()->active()->orderBy('name')->get(['id', 'name']);
+
+        // Medsos + Admin/PEMTEK review schedules; BPH Umum is read-only monitor
+        $canReview = $this->canReviewSchedules($user);
+
+        $creatableProkers = $canReview
+            ? $prokers
+            : $prokers->filter(fn (Proker $p): bool => $this->userCanSubmitScheduleForProker($user, $p))->values();
+
+        $myProkerIds = $canSeeAll ? [] : $creatableProkers->pluck('id')->map(fn ($id): int => (int) $id)->all();
+
         $schedules = PublicationSchedule::query()
             ->with([
                 'proker:id,name,slug',
@@ -47,11 +59,12 @@ class PublicationScheduleController extends Controller
                 'ticket:id,proker_id,title,status,content_type,script_content,script_url,design_url,design_note,published_url',
             ])
             ->when($search !== '', function ($q) use ($search): void {
-                $q->where(function ($sub) use ($search): void {
-                    $sub->where('notes', 'like', "%{$search}%")
-                        ->orWhere('content_type', 'like', "%{$search}%")
-                        ->orWhereHas('proker', fn ($p) => $p->where('name', 'like', "%{$search}%"))
-                        ->orWhereHas('ticket', fn ($t) => $t->where('title', 'like', "%{$search}%"));
+                $pattern = '%'.addcslashes($search, '%_\\').'%';
+                $q->where(function ($sub) use ($pattern): void {
+                    $sub->whereRaw("notes LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereRaw("content_type LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereHas('proker', fn ($p) => $p->whereRaw("name LIKE ? ESCAPE '\\'", [$pattern]))
+                        ->orWhereHas('ticket', fn ($t) => $t->whereRaw("title LIKE ? ESCAPE '\\'", [$pattern]));
                 });
             })
             ->when($channel !== '', fn ($q) => $q->where('channel', $channel))
@@ -66,6 +79,15 @@ class PublicationScheduleController extends Controller
             ->orderByDesc('id')
             ->get();
 
+        // Hide unpublished ticket content (script/design) belonging to foreign prokers
+        if (! $canSeeAll) {
+            foreach ($schedules as $schedule) {
+                if (! in_array((int) $schedule->proker_id, $myProkerIds, true)) {
+                    $schedule->setRelation('ticket', null);
+                }
+            }
+        }
+
         // Detect schedule clashes (same channel + publish_date + publish_time among active entries)
         $slotCounts = [];
         $activeSlots = PublicationSchedule::query()
@@ -79,15 +101,6 @@ class PublicationScheduleController extends Controller
         }
 
         $conflictKeys = array_keys(array_filter($slotCounts, fn (int $count): bool => $count > 1));
-
-        $prokers = Proker::query()->active()->orderBy('name')->get(['id', 'name']);
-
-        // Medsos + Admin/PEMTEK review schedules; BPH Umum is read-only monitor
-        $canReview = $this->canReviewSchedules($user);
-
-        $creatableProkers = $canReview
-            ? $prokers
-            : $prokers->filter(fn (Proker $p): bool => $this->userCanSubmitScheduleForProker($user, $p))->values();
 
         $linkableTickets = PublicationTicket::query()
             ->when(! $canReview, fn ($q) => $q->whereIn('proker_id', $creatableProkers->pluck('id')))
@@ -215,11 +228,15 @@ class PublicationScheduleController extends Controller
         $newTicketId = $validated['ticket_id'] ?? null;
         if (! empty($newTicketId) && (int) $newTicketId !== (int) $previousTicketId) {
             $normalizedNotes = mb_strtolower(trim((string) $schedule->notes));
-            if ($normalizedNotes !== '') {
+            if ($normalizedNotes !== '' && $schedule->publish_date) {
                 $linkedSiblings = PublicationSchedule::query()
                     ->where('proker_id', $schedule->proker_id)
                     ->where('id', '!=', $schedule->id)
                     ->whereNull('ticket_id')
+                    ->whereBetween('publish_date', [
+                        $schedule->publish_date->copy()->subDays(14)->toDateString(),
+                        $schedule->publish_date->copy()->addDays(14)->toDateString(),
+                    ])
                     ->whereRaw('LOWER(TRIM(notes)) = ?', [$normalizedNotes])
                     ->update(['ticket_id' => (int) $newTicketId]);
             }
@@ -262,6 +279,12 @@ class PublicationScheduleController extends Controller
         if ($decision === 'revision' && ! $note) {
             return back()->withErrors([
                 'review_note' => 'Catatan revisi wajib diisi saat meminta revisi jadwal.',
+            ]);
+        }
+
+        if ($decision === 'published' && ! in_array($schedule->status, ['approved', 'published'], true)) {
+            return back()->withErrors([
+                'review_note' => 'Jadwal harus di-ACC Medsos terlebih dahulu sebelum ditandai tayang.',
             ]);
         }
 
