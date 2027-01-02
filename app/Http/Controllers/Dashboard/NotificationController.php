@@ -113,6 +113,19 @@ class NotificationController extends Controller
         }
 
         $endpointHash = hash('sha256', $endpoint);
+        $existing = PushSubscription::query()->where('endpoint_hash', $endpointHash)->first();
+
+        if ($existing && (int) $existing->user_id !== (int) $request->user()->id) {
+            $keysMatch = hash_equals((string) $existing->public_key, (string) $validated['keys']['p256dh'])
+                && hash_equals((string) $existing->auth_token, (string) $validated['keys']['auth']);
+
+            if (! $keysMatch) {
+                return response()->json([
+                    'ok' => false,
+                    'message' => 'Endpoint Web Push sudah terdaftar pada akun lain.',
+                ], 403);
+            }
+        }
 
         PushSubscription::query()->updateOrCreate(
             ['endpoint_hash' => $endpointHash],
