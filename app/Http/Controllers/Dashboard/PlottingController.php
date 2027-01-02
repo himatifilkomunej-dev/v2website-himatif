@@ -1658,111 +1658,114 @@ class PlottingController extends Controller
             return $this->plottingErrorResponse($request, (string) $eligibility['reason']);
         }
 
-        $existingInProker = ProkerUser::query()
-            ->where('proker_id', $targetProker->id)
-            ->where('user_id', $targetUser->id)
-            ->first();
-
-        if ($existingInProker && $existingInProker->status === ProkerAssignmentStatus::Ditetapkan) {
-            return $this->plottingErrorResponse($request, "{$targetUser->name} sudah ditetapkan pada proker {$targetProker->name}.");
-        }
-
         $divisionLabel = $this->formatDivisionLabel($division->name);
-        $activeCountWarning = null;
+        $txResult = DB::transaction(function () use ($validated, $targetUser, $targetProker, $division, $level, $divisionLabel, $window, $period, $stage, $correctionReason, $request, $notifications): array {
+            User::query()->whereKey($targetUser->id)->lockForUpdate()->first();
 
-        if ($window && ($targetProker->counts_toward_plotting_limit ?? true) && $period) {
-            $otherOfficial = ProkerUser::query()
-                ->with('proker:id,counts_toward_plotting_limit')
+            $existingInProker = ProkerUser::query()
+                ->where('proker_id', $targetProker->id)
                 ->where('user_id', $targetUser->id)
-                ->when($existingInProker, fn ($q) => $q->where('id', '!=', $existingInProker->id))
+                ->lockForUpdate()
+                ->first();
+
+            if ($existingInProker && $existingInProker->status === ProkerAssignmentStatus::Ditetapkan) {
+                return ['error' => "{$targetUser->name} sudah ditetapkan pada proker {$targetProker->name}."];
+            }
+
+            $activeCountWarning = null;
+
+            if ($window && ($targetProker->counts_toward_plotting_limit ?? true) && $period) {
+                $otherOfficial = ProkerUser::query()
+                    ->with('proker:id,counts_toward_plotting_limit')
+                    ->where('user_id', $targetUser->id)
+                    ->when($existingInProker, fn ($q) => $q->where('id', '!=', $existingInProker->id))
+                    ->where('status', ProkerAssignmentStatus::Ditetapkan)
+                    ->whereHas('proker', fn ($q) => $q->active()->where(function ($sub) use ($period): void {
+                        $sub->where('period_id', $period->id)->orWhereNull('period_id');
+                    }))
+                    ->get()
+                    ->filter(fn (ProkerUser $pu): bool => (bool) ($pu->proker?->counts_toward_plotting_limit ?? true))
+                    ->when(
+                        ! $window->count_bph_proker_toward_limit,
+                        fn ($col) => $col->reject(fn (ProkerUser $pu): bool => $pu->level === ProkerMemberLevel::BphProker)
+                    );
+
+                if (($otherOfficial->count() + 1) > $window->max_prokers) {
+                    return ['error' => "{$targetUser->name} akan melebihi batas maksimal {$window->max_prokers} proker yang ditetapkan."];
+                }
+
+                $sameDivCount = $otherOfficial->where('proker_division_id', $division->id)->count();
+                if (($sameDivCount + 1) > $window->max_same_division) {
+                    return ['error' => "{$targetUser->name} akan melebihi batas maksimal {$window->max_same_division} {$divisionLabel}."];
+                }
+
+                $activeTotal = ProkerUser::query()
+                    ->with('proker:id,counts_toward_plotting_limit')
+                    ->where('user_id', $targetUser->id)
+                    ->when($existingInProker, fn ($q) => $q->where('id', '!=', $existingInProker->id))
+                    ->whereIn('status', [ProkerAssignmentStatus::Diajukan, ProkerAssignmentStatus::Ditetapkan])
+                    ->whereHas('proker', fn ($q) => $q->active()->where(function ($sub) use ($period): void {
+                        $sub->where('period_id', $period->id)->orWhereNull('period_id');
+                    }))
+                    ->get()
+                    ->filter(fn (ProkerUser $pu): bool => (bool) ($pu->proker?->counts_toward_plotting_limit ?? true))
+                    ->when(
+                        ! $window->count_bph_proker_toward_limit,
+                        fn ($col) => $col->reject(fn (ProkerUser $pu): bool => $pu->level === ProkerMemberLevel::BphProker)
+                    )
+                    ->count();
+
+                if (($activeTotal + 1) > $window->max_prokers) {
+                    $activeCountWarning = "Catatan: {$targetUser->name} memiliki ".($activeTotal + 1)." baris aktif (sebagian masih Diajukan). Pastikan jumlah Ditetapkan tidak melebihi {$window->max_prokers}.";
+                }
+            }
+
+            $targetQuota = $targetProker->quotas()
+                ->where('proker_division_id', $division->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $targetQuota || $targetQuota->quota <= 0) {
+                return ['error' => "{$divisionLabel} tidak memiliki kuota dibuka pada {$targetProker->name}."];
+            }
+
+            $filledInTarget = ProkerUser::query()
+                ->where('proker_id', $targetProker->id)
+                ->where('proker_division_id', $division->id)
                 ->where('status', ProkerAssignmentStatus::Ditetapkan)
-                ->whereHas('proker', fn ($q) => $q->active()->where(function ($sub) use ($period): void {
-                    $sub->where('period_id', $period->id)->orWhereNull('period_id');
-                }))
-                ->get()
-                ->filter(fn (ProkerUser $pu): bool => (bool) ($pu->proker?->counts_toward_plotting_limit ?? true))
-                ->when(
-                    ! $window->count_bph_proker_toward_limit,
-                    fn ($col) => $col->reject(fn (ProkerUser $pu): bool => $pu->level === ProkerMemberLevel::BphProker)
-                );
-
-            if (($otherOfficial->count() + 1) > $window->max_prokers) {
-                return $this->plottingErrorResponse(
-                    $request,
-                    "{$targetUser->name} akan melebihi batas maksimal {$window->max_prokers} proker yang ditetapkan."
-                );
-            }
-
-            $sameDivCount = $otherOfficial->where('proker_division_id', $division->id)->count();
-            if (($sameDivCount + 1) > $window->max_same_division) {
-                return $this->plottingErrorResponse(
-                    $request,
-                    "{$targetUser->name} akan melebihi batas maksimal {$window->max_same_division} {$divisionLabel}."
-                );
-            }
-
-            $activeTotal = ProkerUser::query()
-                ->with('proker:id,counts_toward_plotting_limit')
-                ->where('user_id', $targetUser->id)
-                ->when($existingInProker, fn ($q) => $q->where('id', '!=', $existingInProker->id))
-                ->whereIn('status', [ProkerAssignmentStatus::Diajukan, ProkerAssignmentStatus::Ditetapkan])
-                ->whereHas('proker', fn ($q) => $q->active()->where(function ($sub) use ($period): void {
-                    $sub->where('period_id', $period->id)->orWhereNull('period_id');
-                }))
-                ->get()
-                ->filter(fn (ProkerUser $pu): bool => (bool) ($pu->proker?->counts_toward_plotting_limit ?? true))
-                ->when(
-                    ! $window->count_bph_proker_toward_limit,
-                    fn ($col) => $col->reject(fn (ProkerUser $pu): bool => $pu->level === ProkerMemberLevel::BphProker)
-                )
                 ->count();
 
-            if (($activeTotal + 1) > $window->max_prokers) {
-                $activeCountWarning = "Catatan: {$targetUser->name} memiliki ".($activeTotal + 1)." baris aktif (sebagian masih Diajukan). Pastikan jumlah Ditetapkan tidak melebihi {$window->max_prokers}.";
+            if ($filledInTarget >= $targetQuota->quota) {
+                return ['error' => "Kuota {$divisionLabel} pada {$targetProker->name} sudah penuh ({$filledInTarget}/{$targetQuota->quota})."];
             }
-        }
 
-        $targetQuota = $targetProker->quotas()
-            ->where('proker_division_id', $division->id)
-            ->first();
-
-        if (! $targetQuota || $targetQuota->quota <= 0) {
-            return $this->plottingErrorResponse(
-                $request,
-                "{$divisionLabel} tidak memiliki kuota dibuka pada {$targetProker->name}."
+            $prokerUser = ProkerUser::query()->updateOrCreate(
+                [
+                    'proker_id' => $targetProker->id,
+                    'user_id' => $targetUser->id,
+                ],
+                [
+                    'proker_division_id' => $division->id,
+                    'level' => $level,
+                    'status' => ProkerAssignmentStatus::Ditetapkan,
+                    'assigned_by' => 'bph',
+                    'approved_by' => $request->user()->id,
+                    'approved_at' => now(),
+                    'name' => $targetUser->name,
+                    'nim' => $targetUser->nim ?: '-',
+                    'phone' => $targetUser->phone,
+                ]
             );
+
+            return ['error' => null, 'warning' => $activeCountWarning, 'proker_user' => $prokerUser];
+        });
+
+        if ($txResult['error'] !== null) {
+            return $this->plottingErrorResponse($request, $txResult['error']);
         }
 
-        $filledInTarget = ProkerUser::query()
-            ->where('proker_id', $targetProker->id)
-            ->where('proker_division_id', $division->id)
-            ->where('status', ProkerAssignmentStatus::Ditetapkan)
-            ->count();
-
-        if ($filledInTarget >= $targetQuota->quota) {
-            return $this->plottingErrorResponse(
-                $request,
-                "Kuota {$divisionLabel} pada {$targetProker->name} sudah penuh ({$filledInTarget}/{$targetQuota->quota})."
-            );
-        }
-
-        $prokerUser = ProkerUser::query()->updateOrCreate(
-            [
-                'proker_id' => $targetProker->id,
-                'user_id' => $targetUser->id,
-            ],
-            [
-                'proker_division_id' => $division->id,
-                'level' => $level,
-                'status' => ProkerAssignmentStatus::Ditetapkan,
-                'assigned_by' => 'bph',
-                'approved_by' => $request->user()->id,
-                'approved_at' => now(),
-                'name' => $targetUser->name,
-                'nim' => $targetUser->nim ?: '-',
-                'phone' => $targetUser->phone,
-            ]
-        );
+        $activeCountWarning = $txResult['warning'];
+        $prokerUser = $txResult['proker_user'];
 
         if ($stage === PlottingWindow::STAGE_PENGUMUMAN) {
             ActivityLogger::record(
@@ -1856,8 +1859,14 @@ class PlottingController extends Controller
 
         DB::transaction(function () use ($validated, $period, $window, $request, &$applied, &$skipped): void {
             foreach ($validated['placements'] as $item) {
-                $user = User::query()->find((int) $item['user_id']);
-                $proker = Proker::query()->active()->find((int) $item['proker_id']);
+                $user = User::query()->whereKey((int) $item['user_id'])->lockForUpdate()->first();
+                $proker = Proker::query()
+                    ->active()
+                    ->where(function ($q) use ($period): void {
+                        $q->where('period_id', $period->id)
+                            ->orWhereNull('period_id');
+                    })
+                    ->find((int) $item['proker_id']);
                 $division = ProkerDivision::query()->find((int) $item['proker_division_id']);
 
                 if (! $user || ! $proker || ! $division || $division->is_bph_proker) {
