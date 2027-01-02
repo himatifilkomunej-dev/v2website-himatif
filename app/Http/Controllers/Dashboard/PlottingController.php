@@ -569,6 +569,7 @@ class PlottingController extends Controller
             'ketua_pelaksana_id' => ['nullable', 'exists:users,id'],
             'sekretaris_id' => ['nullable', 'exists:users,id'],
             'bendahara_id' => ['nullable', 'exists:users,id'],
+            'correction_reason' => ['nullable', 'string', 'max:255'],
             'quotas' => ['nullable', 'array'],
             'quotas.*' => ['nullable', 'integer', 'min:0', 'max:200'],
             'external_quotas' => ['nullable', 'array'],
@@ -651,6 +652,31 @@ class PlottingController extends Controller
             ->get()
             ->keyBy('slug');
 
+        $bphChanged = false;
+        foreach ($slotMap as $field => $slug) {
+            $division = $divisionsBySlug->get($slug);
+            if (! $division) {
+                continue;
+            }
+            $currentHolderId = (int) (ProkerUser::query()
+                ->where('proker_id', $proker->id)
+                ->where('proker_division_id', $division->id)
+                ->value('user_id') ?? 0);
+            $newHolderId = (int) ($validated[$field] ?? 0);
+            if ($currentHolderId !== $newHolderId) {
+                $bphChanged = true;
+                break;
+            }
+        }
+
+        $correctionReason = trim((string) ($validated['correction_reason'] ?? ''));
+        if ($bphChanged && $window && $window->is_finalized && mb_strlen($correctionReason) < 3) {
+            return $this->plottingErrorResponse(
+                $request,
+                'Hasil plotting sudah diumumkan. Masukkan alasan koreksi (minimal 3 karakter) untuk mengubah susunan BPH Proker.'
+            );
+        }
+
         DB::transaction(function () use ($request, $proker, $validated, $allowsExternal, $secondYearOnly, $secondYearCohort, $countsTowardLimit, $slotMap, $divisionsBySlug, $usersById): void {
             // 1. Update mode proker
             $prokerUpdate = [
@@ -727,6 +753,19 @@ class PlottingController extends Controller
                 );
             }
         });
+
+        if ($bphChanged && $window && $window->is_finalized) {
+            ActivityLogger::record(
+                action: 'plotting.post_announcement_correction',
+                summary: "Koreksi BPH Proker pasca pengumuman pada {$proker->name}",
+                subject: $proker,
+                properties: [
+                    'proker_id' => $proker->id,
+                    'reason' => $correctionReason,
+                ],
+                actor: $request->user(),
+            );
+        }
 
         $proker->refresh()->load([
             'quotas.prokerDivision',
@@ -1158,6 +1197,7 @@ class PlottingController extends Controller
             'ketua_pelaksana_id' => ['nullable', 'exists:users,id'],
             'sekretaris_id' => ['nullable', 'exists:users,id'],
             'bendahara_id' => ['nullable', 'exists:users,id'],
+            'correction_reason' => ['nullable', 'string', 'max:255'],
         ]);
 
         $slotMap = [
@@ -1203,6 +1243,14 @@ class PlottingController extends Controller
             ->get()
             ->keyBy('slug');
 
+        $window = $period ? PlottingWindow::query()->where('period_id', $period->id)->first() : null;
+        $correctionReason = trim((string) ($validated['correction_reason'] ?? ''));
+        if ($window && $window->is_finalized && mb_strlen($correctionReason) < 3) {
+            return redirect()->back()->withErrors([
+                'plotting' => 'Hasil plotting sudah diumumkan. Masukkan alasan koreksi (minimal 3 karakter) untuk mengubah susunan BPH Proker.',
+            ]);
+        }
+
         DB::transaction(function () use ($slotMap, $validated, $divisionsBySlug, $usersById, $proker, $request): void {
             foreach ($slotMap as $field => $slug) {
                 $division = $divisionsBySlug->get($slug);
@@ -1247,6 +1295,19 @@ class PlottingController extends Controller
                 );
             }
         });
+
+        if ($window && $window->is_finalized) {
+            ActivityLogger::record(
+                action: 'plotting.post_announcement_correction',
+                summary: "Koreksi BPH Proker pasca pengumuman pada {$proker->name}",
+                subject: $proker,
+                properties: [
+                    'proker_id' => $proker->id,
+                    'reason' => $correctionReason,
+                ],
+                actor: $request->user(),
+            );
+        }
 
         return redirect()->back()->with([
             'type' => 'success',
