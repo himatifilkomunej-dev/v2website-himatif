@@ -83,11 +83,13 @@ class WebPushService
         }
 
         $resolvedIps = @gethostbynamel($host);
-        if (is_array($resolvedIps)) {
-            foreach ($resolvedIps as $ip) {
-                if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-                    return false;
-                }
+        if (! is_array($resolvedIps) || $resolvedIps === []) {
+            return false;
+        }
+
+        foreach ($resolvedIps as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                return false;
             }
         }
 
@@ -99,9 +101,9 @@ class WebPushService
      */
     public function getVapidKeys(): array
     {
-        $envPub = trim((string) env('VAPID_PUBLIC_KEY', ''));
-        $envPriv = trim((string) env('VAPID_PRIVATE_KEY', ''));
-        $subject = trim((string) env('VAPID_SUBJECT', ''));
+        $envPub = trim((string) config('services.webpush.public_key', ''));
+        $envPriv = trim((string) config('services.webpush.private_key', ''));
+        $subject = trim((string) config('services.webpush.subject', ''));
 
         if ($subject === '') {
             $appUrl = (string) config('app.url', 'https://himatifunej.my.id');
