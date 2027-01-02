@@ -60,6 +60,8 @@ class ShortUrlController extends Controller
         'proker', 'ithings', 'berita', 'pengurus', 'pemilu',
         'sertifikat', 'nim-checker', 'tentang', 'kontak',
         'manifest.webmanifest', 'sw.js',
+        'offline', 'favicon', 'sitemap', 'health', 'manifest',
+        'sw', 'webhooks', 'push', 'css', 'js', 'robots.txt',
     ];
 
     public function store(Request $request): RedirectResponse
@@ -87,6 +89,8 @@ class ShortUrlController extends Controller
                 'code' => 'Awalan alias tersebut digunakan oleh halaman sistem. Gunakan awalan lain, misalnya oprec/namalink.',
             ]);
         }
+
+        $this->authorizeProkerLink($request, $validated['proker_id'] ?? null);
 
         $code = ! empty($validated['code'])
             ? $validated['code']
@@ -142,6 +146,8 @@ class ShortUrlController extends Controller
             ]);
         }
 
+        $this->authorizeProkerLink($request, $validated['proker_id'] ?? null);
+
         $shortUrl->update([
             'code' => $validated['code'],
             'title' => $validated['title'] ?? null,
@@ -195,6 +201,25 @@ class ShortUrlController extends Controller
         if ((int) $shortUrl->created_by !== (int) $user->id) {
             abort(403, 'Anda hanya dapat mengelola Short URL yang Anda buat sendiri.');
         }
+    }
+
+    private function authorizeProkerLink(Request $request, mixed $prokerId): void
+    {
+        if ($prokerId === null || $prokerId === '') {
+            return;
+        }
+
+        $user = $request->user();
+        if (! $user || $user->canManageAllShortUrls()) {
+            return;
+        }
+
+        $allowed = $user->prokerAssignments()
+            ->where('proker_id', (int) $prokerId)
+            ->where('status', \App\Enums\ProkerAssignmentStatus::Ditetapkan)
+            ->exists();
+
+        abort_unless($allowed, 403, 'Anda hanya dapat menautkan Short URL ke program kerja yang Anda ikuti.');
     }
 
     private function isReservedAlias(string $code): bool
