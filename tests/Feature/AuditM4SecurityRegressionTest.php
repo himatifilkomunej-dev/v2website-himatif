@@ -165,7 +165,31 @@ class AuditM4SecurityRegressionTest extends TestCase
         $this->assertDatabaseHas('election_candidates', ['id' => $this->cand1->id]);
         $this->assertSame(1, ElectionBallot::query()->count());
 
-        // M4-01: resetAll deletes ballots atomically alongside voters
+        // resetAll is blocked during active voting and after voting ends
+        $this->asActor($this->bphPemilu)
+            ->post(route('dashboard.admin.elections.voters.reset-all', $this->election), ['confirm_text' => 'RESET'])
+            ->assertRedirect(route('dashboard.admin.elections.voters.index', $this->election))
+            ->assertSessionHas('type', 'error');
+        $this->assertSame(1, ElectionVoter::query()->count());
+        $this->assertSame(1, ElectionBallot::query()->count());
+
+        $this->election->update([
+            'voting_start_at' => now()->subHours(5),
+            'voting_end_at' => now()->subMinutes(10),
+        ]);
+        $this->asActor($this->bphPemilu)
+            ->post(route('dashboard.admin.elections.voters.reset-all', $this->election), ['confirm_text' => 'RESET'])
+            ->assertRedirect(route('dashboard.admin.elections.voters.index', $this->election))
+            ->assertSessionHas('type', 'error');
+        $this->assertSame(1, ElectionVoter::query()->count());
+        $this->assertSame(1, ElectionBallot::query()->count());
+
+        // M4-01: resetAll deletes ballots atomically alongside voters BEFORE voting starts
+        $this->election->update([
+            'campaign_start_at' => now()->subHour(),
+            'voting_start_at' => now()->addHours(2),
+            'voting_end_at' => now()->addHours(6),
+        ]);
         $this->asActor($this->bphPemilu)
             ->post(route('dashboard.admin.elections.voters.reset-all', $this->election), ['confirm_text' => 'RESET'])
             ->assertRedirect();

@@ -199,7 +199,37 @@ class ElectionManagementTest extends TestCase
         $this->assertDatabaseHas('election_voters', ['id' => $voted->id]);
         $this->assertDatabaseMissing('election_voters', ['id' => $unvoted2->id]);
 
-        // Reset all requires RESET confirmation
+        // Reset all is rejected during voting and ended phases
+        $this->actingAs($admin)
+            ->post(route('dashboard.admin.elections.voters.reset-all', $election), [
+                'confirm_text' => 'RESET',
+            ])
+            ->assertRedirect(route('dashboard.admin.elections.voters.index', $election))
+            ->assertSessionHas('type', 'error');
+
+        $this->assertDatabaseHas('election_voters', ['id' => $voted->id]);
+
+        $election->update([
+            'voting_start_at' => now()->subHours(5),
+            'voting_end_at' => now()->subMinutes(5),
+        ]);
+
+        $this->actingAs($admin)
+            ->post(route('dashboard.admin.elections.voters.reset-all', $election), [
+                'confirm_text' => 'RESET',
+            ])
+            ->assertRedirect(route('dashboard.admin.elections.voters.index', $election))
+            ->assertSessionHas('type', 'error');
+
+        $this->assertDatabaseHas('election_voters', ['id' => $voted->id]);
+
+        // Before voting starts, reset all requires RESET confirmation and then succeeds
+        $election->update([
+            'campaign_start_at' => now()->subHour(),
+            'voting_start_at' => now()->addHours(2),
+            'voting_end_at' => now()->addHours(6),
+        ]);
+
         $this->actingAs($admin)
             ->post(route('dashboard.admin.elections.voters.reset-all', $election), [
                 'confirm_text' => 'SALAH',

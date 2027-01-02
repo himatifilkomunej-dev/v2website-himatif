@@ -504,6 +504,14 @@ class ElectionVoterController extends Controller
 
     public function resetAll(Request $request, Election $election): RedirectResponse
     {
+        $phase = $this->electionService->getPhase($election);
+        if (in_array($phase, ['voting', 'ended'], true)) {
+            return redirect()->route('dashboard.admin.elections.voters.index', $election)->with([
+                'type' => 'error',
+                'message' => 'Daftar pemilih tidak dapat direset saat pemungutan suara sedang berlangsung atau setelah voting berakhir.',
+            ]);
+        }
+
         $confirmText = strtoupper(trim((string) $request->input('confirm_text', '')));
         if ($confirmText !== 'RESET') {
             return redirect()->route('dashboard.admin.elections.voters.index', $election)->with([
@@ -512,17 +520,29 @@ class ElectionVoterController extends Controller
             ]);
         }
 
-        $deletedCount = DB::transaction(function () use ($election): int {
-            $election->kiosks()->update([
+        $deletedCount = DB::transaction(function () use ($election): ?int {
+            $lockedElection = Election::query()->whereKey($election->id)->lockForUpdate()->firstOrFail();
+            if (in_array($this->electionService->getPhase($lockedElection), ['voting', 'ended'], true)) {
+                return null;
+            }
+
+            $lockedElection->kiosks()->update([
                 'active_voter_id' => null,
                 'unlocked_at' => null,
                 'expires_at' => null,
             ]);
 
-            $election->ballots()->delete();
+            $lockedElection->ballots()->delete();
 
-            return $election->voters()->delete();
+            return $lockedElection->voters()->delete();
         });
+
+        if ($deletedCount === null) {
+            return redirect()->route('dashboard.admin.elections.voters.index', $election)->with([
+                'type' => 'error',
+                'message' => 'Daftar pemilih tidak dapat direset saat pemungutan suara sedang berlangsung atau setelah voting berakhir.',
+            ]);
+        }
 
         ActivityLogger::record(
             'election_voters.reset_all',
