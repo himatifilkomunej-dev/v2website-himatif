@@ -25,11 +25,12 @@ class ShortUrlController extends Controller
         $shortUrls = (clone $baseQuery)
             ->with(['creator', 'proker.period'])
             ->when($search !== '', function ($q) use ($search): void {
-                $q->where(function ($sub) use ($search): void {
-                    $sub->where('code', 'like', "%{$search}%")
-                        ->orWhere('title', 'like', "%{$search}%")
-                        ->orWhere('original_url', 'like', "%{$search}%")
-                        ->orWhereHas('proker', fn ($p) => $p->where('name', 'like', "%{$search}%"));
+                $pattern = '%'.addcslashes($search, '%_\\').'%';
+                $q->where(function ($sub) use ($pattern): void {
+                    $sub->whereRaw("code LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereRaw("title LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereRaw("original_url LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereHas('proker', fn ($p) => $p->whereRaw("name LIKE ? ESCAPE '\\'", [$pattern]));
                 });
             })
             ->latest('id')
