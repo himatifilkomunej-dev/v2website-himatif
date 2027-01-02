@@ -2,9 +2,11 @@
 
 namespace App\Http\Controllers\Dashboard\Admin;
 
+use App\Enums\ProkerAssignmentStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Division;
 use App\Models\Period;
+use App\Models\PlottingWindow;
 use App\Models\Proker;
 use App\Models\ProkerDivision;
 use App\Models\ProkerUser;
@@ -15,6 +17,7 @@ use App\Services\ImageOptimizerService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -288,10 +291,41 @@ class ProkerController extends Controller
         }
 
         if (! $proker->allows_external_committee) {
-            $proker->update(['allows_external_committee' => true]);
+            return redirect()->back()->withErrors([
+                'committee' => "Proker {$proker->name} diset khusus internal. Aktifkan mode Panitia Eksternal di Panel Plotting terlebih dahulu.",
+            ]);
         }
 
-        $result = $externalService->provisionForProker($proker, $division, $validated, $request->user());
+        $quotaError = null;
+        $result = DB::transaction(function () use ($proker, $division, $validated, $request, $externalService, &$quotaError): ?array {
+            $quota = $proker->quotas()
+                ->where('proker_division_id', $division->id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($quota && $quota->external_quota > 0) {
+                $externalTaken = ProkerUser::query()
+                    ->where('proker_id', $proker->id)
+                    ->where('proker_division_id', $division->id)
+                    ->where('assigned_by', 'external')
+                    ->whereIn('status', [ProkerAssignmentStatus::Diajukan, ProkerAssignmentStatus::Ditetapkan])
+                    ->count();
+
+                if ($externalTaken >= $quota->external_quota) {
+                    $quotaError = "Kuota panitia eksternal untuk {$division->name} sudah penuh ({$externalTaken} / {$quota->external_quota}).";
+
+                    return null;
+                }
+            }
+
+            return $externalService->provisionForProker($proker, $division, $validated, $request->user());
+        });
+
+        if ($quotaError !== null || $result === null) {
+            return redirect()->back()->withErrors([
+                'committee' => $quotaError ?? 'Gagal menambahkan panitia eksternal.',
+            ]);
+        }
 
         return redirect()->back()->with([
             'type' => 'success',
@@ -302,9 +336,20 @@ class ProkerController extends Controller
 
     public function destroyCommittee(Proker $proker, ProkerUser $prokerUser): RedirectResponse
     {
-        if ($prokerUser->proker_id === $proker->id) {
-            $prokerUser->delete();
+        if ($prokerUser->proker_id !== $proker->id) {
+            abort(404);
         }
+
+        $periodId = $proker->period_id ?? Period::query()->where('is_active', true)->value('id');
+        $window = $periodId ? PlottingWindow::query()->where('period_id', $periodId)->first() : null;
+
+        if ($window && $window->is_finalized && $prokerUser->assigned_by !== 'external') {
+            return redirect()->back()->withErrors([
+                'committee' => 'Hasil plotting sudah diumumkan dan bersifat final. Perubahan atau penghapusan panitia internal wajib melalui Panel Plotting dengan alasan koreksi.',
+            ]);
+        }
+
+        $prokerUser->delete();
 
         return redirect()->back()->with([
             'type' => 'success',
