@@ -53,6 +53,13 @@ class CategoryController extends Controller
 
     public function destroy(Category $category): RedirectResponse
     {
+        if ($category->posts()->exists()) {
+            return redirect()->route('dashboard.admin.categories.index')->with([
+                'type' => 'error',
+                'message' => 'Kategori tidak dapat dihapus karena masih digunakan oleh berita.',
+            ]);
+        }
+
         $category->delete();
 
         return redirect()->route('dashboard.admin.categories.index')->with([

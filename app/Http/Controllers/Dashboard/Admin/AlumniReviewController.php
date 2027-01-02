@@ -39,7 +39,7 @@ class AlumniReviewController extends Controller
             'tempat_kerja' => ['nullable', 'string', 'max:255'],
             'experience' => ['required', 'string'],
             'motivation' => ['nullable', 'string'],
-            'instagram' => ['nullable', 'string', 'max:255'],
+            'instagram' => ['nullable', 'string', 'max:255', 'regex:/^(@?[A-Za-z0-9._]{1,30}|https?:\/\/(www\.)?instagram\.com\/[^\s]+)$/i'],
             'photo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'is_active' => ['nullable', 'boolean'],
         ]);
@@ -84,7 +84,7 @@ class AlumniReviewController extends Controller
             'tempat_kerja' => ['nullable', 'string', 'max:255'],
             'experience' => ['required', 'string'],
             'motivation' => ['nullable', 'string'],
-            'instagram' => ['nullable', 'string', 'max:255'],
+            'instagram' => ['nullable', 'string', 'max:255', 'regex:/^(@?[A-Za-z0-9._]{1,30}|https?:\/\/(www\.)?instagram\.com\/[^\s]+)$/i'],
             'photo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'is_active' => ['nullable', 'boolean'],
         ]);
