@@ -24,11 +24,14 @@ class NimRecordController extends Controller
         }
 
         $records = NimRecord::query()
-            ->when($search !== '', fn ($q) => $q->where(function ($sub) use ($search): void {
-                $sub->where('nim', 'like', "%{$search}%")
-                    ->orWhere('name', 'like', "%{$search}%")
-                    ->orWhere('angkatan', 'like', "%{$search}%");
-            }))
+            ->when($search !== '', function ($q) use ($search): void {
+                $pattern = '%'.addcslashes($search, '%_\\').'%';
+                $q->where(function ($sub) use ($pattern): void {
+                    $sub->whereRaw("nim LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereRaw("name LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereRaw("angkatan LIKE ? ESCAPE '\\'", [$pattern]);
+                });
+            })
             ->when($statusFilter !== '', fn ($q) => $q->where('status', $statusFilter))
             ->when($angkatanFilter !== '', fn ($q) => $q->where('angkatan', $angkatanFilter))
             ->orderBy('nim')
@@ -57,10 +60,12 @@ class NimRecordController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $validated = $request->validate([
-            'nim' => ['required', 'string', 'max:32'],
+            'nim' => ['required', 'string', 'regex:/^[0-9A-Za-z]{6,20}$/'],
             'name' => ['required', 'string', 'max:255'],
             'angkatan' => ['required', 'string', 'max:16'],
             'status' => ['required', Rule::enum(StudentStatus::class)],
+        ], [
+            'nim.regex' => 'Format NIM hanya boleh berisi 6 sampai 20 huruf atau angka tanpa spasi/simbol.',
         ]);
 
         NimRecord::query()->updateOrCreate(
@@ -102,7 +107,7 @@ class NimRecordController extends Controller
             $angkatan = trim((string) ($cols[2] ?? ''));
             $rawStatus = trim((string) ($cols[3] ?? 'Aktif'));
 
-            if ($nim === '' || strtolower($nim) === 'nim' || $name === '') {
+            if ($nim === '' || strtolower($nim) === 'nim' || $name === '' || ! preg_match('/^[0-9A-Za-z]{6,20}$/', $nim)) {
                 continue;
             }
 
