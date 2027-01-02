@@ -44,7 +44,7 @@ class PengurusService
     {
         $period = Period::query()->where('slug', $periodSlug)->first();
 
-        if (! $period) {
+        if (! $period || ($period->startYear() ?? (int) $period->slug) < 2023) {
             return [
                 'requested_year' => $periodSlug,
                 'data' => collect(),
