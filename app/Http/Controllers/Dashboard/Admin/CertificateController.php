@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Dashboard\Admin;
 use App\Enums\DivisionPosition;
 use App\Enums\ProkerAssignmentStatus;
 use App\Enums\ProkerMemberLevel;
+use App\Enums\UserRole;
 use App\Http\Controllers\Controller;
 use App\Models\Certificate;
 use App\Models\CertificateTemplate;
@@ -89,7 +90,15 @@ class CertificateController extends Controller
                 ->get(['id', 'name', 'short_name', 'parent_id'])
             : collect();
 
-        $users = User::query()->where('is_active', true)->orderBy('name')->get(['id', 'name', 'nim']);
+        $users = User::query()
+            ->where('is_active', true)
+            ->where('role', '!=', UserRole::Admin)
+            ->when($scopedProkerIds !== null, function ($q) use ($scopedProkerIds): void {
+                $q->whereHas('prokerAssignments', fn ($pa) => $pa->whereIn('proker_id', $scopedProkerIds));
+            })
+            ->when($scopedProkerIds === null, fn ($q) => $q->where('role', UserRole::Pengurus))
+            ->orderBy('name')
+            ->get(['id', 'name', 'nim']);
         $categories = Certificate::CATEGORIES;
         $fontOptions = CertificateTemplate::FONT_OPTIONS;
         $defaultLayout = CertificateTemplate::defaultLayoutConfig();
