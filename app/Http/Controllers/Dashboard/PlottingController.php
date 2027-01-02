@@ -1719,7 +1719,7 @@ class PlottingController extends Controller
         }
 
         $divisionLabel = $this->formatDivisionLabel($division->name);
-        $txResult = DB::transaction(function () use ($validated, $targetUser, $targetProker, $division, $level, $divisionLabel, $window, $period, $stage, $correctionReason, $request, $notifications): array {
+        $txResult = DB::transaction(function () use ($targetUser, $targetProker, $division, $level, $divisionLabel, $window, $period, $request): array {
             User::query()->whereKey($targetUser->id)->lockForUpdate()->first();
 
             $existingInProker = ProkerUser::query()
