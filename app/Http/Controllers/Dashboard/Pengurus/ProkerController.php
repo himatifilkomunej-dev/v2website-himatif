@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Controllers\Dashboard\ProkerArchiveController;
 use App\Models\CustomForm;
 use App\Models\Period;
+use App\Models\PlottingWindow;
 use App\Models\Proker;
 use App\Models\ProkerDivision;
 use App\Models\ProkerUser;
@@ -274,6 +275,12 @@ class ProkerController extends Controller
     {
         Gate::authorize('manageCommittee', $proker);
 
+        if (! $proker->status) {
+            return redirect()->back()->withErrors([
+                'committee' => "Proker {$proker->name} sedang tidak aktif sehingga kepanitiaan tidak dapat diubah.",
+            ]);
+        }
+
         // Mode Panitia Eksternal / Non-Pengurus (dengan akun role=external terisolasi)
         if ($request->boolean('is_external')) {
             if (! $proker->allows_external_committee) {
@@ -371,18 +378,68 @@ class ProkerController extends Controller
             ? ProkerMemberLevel::Co
             : ProkerMemberLevel::Anggota;
 
-        $bphError = DB::transaction(function () use ($proker, $targetUser, $division, $level, $request): ?string {
+        if ($level === ProkerMemberLevel::Co && $targetUser->tenureInPeriod($period) === 1 && ! ($proker->allow_first_period_co ?? false)) {
+            return redirect()->back()->withErrors([
+                'committee' => "Proker {$proker->name} belum mengizinkan CO untuk pengurus periode ke-1.",
+            ]);
+        }
+
+        $window = $period ? PlottingWindow::query()->where('period_id', $period->id)->first() : null;
+
+        $bphError = DB::transaction(function () use ($proker, $targetUser, $division, $level, $period, $window, $request): ?string {
             User::query()->whereKey($targetUser->id)->lockForUpdate()->first();
 
-            $existingBph = ProkerUser::query()
+            $existingInProker = ProkerUser::query()
                 ->where('proker_id', $proker->id)
                 ->where('user_id', $targetUser->id)
-                ->where('level', ProkerMemberLevel::BphProker)
                 ->lockForUpdate()
-                ->exists();
+                ->first();
 
-            if ($existingBph) {
+            if ($existingInProker && $existingInProker->level === ProkerMemberLevel::BphProker) {
                 return "{$targetUser->name} sudah ditetapkan sebagai BPH Proker pada {$proker->name}.";
+            }
+
+            $quota = $proker->quotas()
+                ->where('proker_division_id', $division->id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($quota && $quota->quota > 0) {
+                $filled = ProkerUser::query()
+                    ->where('proker_id', $proker->id)
+                    ->where('proker_division_id', $division->id)
+                    ->where('status', ProkerAssignmentStatus::Ditetapkan)
+                    ->when($existingInProker, fn ($q) => $q->where('id', '!=', $existingInProker->id))
+                    ->count();
+
+                if ($filled >= $quota->quota) {
+                    return "Kuota {$division->name} pada {$proker->name} sudah penuh ({$filled} / {$quota->quota}).";
+                }
+            }
+
+            if ($window && ($proker->counts_toward_plotting_limit ?? true) && $period) {
+                $otherOfficial = ProkerUser::query()
+                    ->with('proker:id,counts_toward_plotting_limit')
+                    ->where('user_id', $targetUser->id)
+                    ->when($existingInProker, fn ($q) => $q->where('id', '!=', $existingInProker->id))
+                    ->where('status', ProkerAssignmentStatus::Ditetapkan)
+                    ->whereHas('proker', fn ($q) => $q->active()->where(function ($sub) use ($period): void {
+                        $sub->where('period_id', $period->id)->orWhereNull('period_id');
+                    }))
+                    ->get()
+                    ->filter(fn (ProkerUser $pu): bool => (bool) ($pu->proker?->counts_toward_plotting_limit ?? true))
+                    ->when(
+                        ! $window->count_bph_proker_toward_limit,
+                        fn ($col) => $col->reject(fn (ProkerUser $pu): bool => $pu->level === ProkerMemberLevel::BphProker)
+                    );
+
+                if (($otherOfficial->count() + 1) > $window->max_prokers) {
+                    return "{$targetUser->name} akan melebihi batas maksimal {$window->max_prokers} proker pada periode ini.";
+                }
+
+                if (($otherOfficial->where('proker_division_id', $division->id)->count() + 1) > $window->max_same_division) {
+                    return "{$targetUser->name} akan melebihi batas maksimal {$window->max_same_division} pada {$division->name}.";
+                }
             }
 
             ProkerUser::query()->updateOrCreate(
@@ -455,17 +512,92 @@ class ProkerController extends Controller
             ]);
         }
 
+        if (! $proker->status) {
+            return redirect()->back()->withErrors([
+                'committee' => "Proker {$proker->name} sedang tidak aktif sehingga kepanitiaan tidak dapat diubah.",
+            ]);
+        }
+
         $level = $requestedLevel === ProkerMemberLevel::Co
             ? ProkerMemberLevel::Co
             : ProkerMemberLevel::Anggota;
 
-        $prokerUser->update([
-            'proker_division_id' => $division->id,
-            'level' => $level,
-            'status' => $validated['status'],
-            'approved_by' => $request->user()->id,
-            'approved_at' => now(),
-        ]);
+        $newStatus = ProkerAssignmentStatus::from($validated['status']);
+        $isExternalMember = $prokerUser->assigned_by === 'external' || $prokerUser->user?->isExternal();
+        $period = $proker->period ?? Period::query()->where('is_active', true)->first();
+        $targetUser = $prokerUser->user_id ? User::query()->find($prokerUser->user_id) : null;
+
+        if (! $isExternalMember && $level === ProkerMemberLevel::Co && $prokerUser->level !== ProkerMemberLevel::Co && $targetUser && $targetUser->tenureInPeriod($period) === 1 && ! ($proker->allow_first_period_co ?? false)) {
+            return redirect()->back()->withErrors([
+                'committee' => "Proker {$proker->name} belum mengizinkan CO untuk pengurus periode ke-1.",
+            ]);
+        }
+
+        $window = $period ? PlottingWindow::query()->where('period_id', $period->id)->first() : null;
+        $updateError = DB::transaction(function () use ($proker, $prokerUser, $division, $level, $newStatus, $isExternalMember, $targetUser, $period, $window, $request): ?string {
+            if ($targetUser) {
+                User::query()->whereKey($targetUser->id)->lockForUpdate()->first();
+            }
+
+            if (! $isExternalMember && $newStatus === ProkerAssignmentStatus::Ditetapkan) {
+                $quota = $proker->quotas()
+                    ->where('proker_division_id', $division->id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($quota && $quota->quota > 0) {
+                    $filled = ProkerUser::query()
+                        ->where('proker_id', $proker->id)
+                        ->where('proker_division_id', $division->id)
+                        ->where('id', '!=', $prokerUser->id)
+                        ->where('status', ProkerAssignmentStatus::Ditetapkan)
+                        ->count();
+
+                    if ($filled >= $quota->quota) {
+                        return "Kuota {$division->name} pada {$proker->name} sudah penuh ({$filled} / {$quota->quota}).";
+                    }
+                }
+
+                if ($targetUser && $window && ($proker->counts_toward_plotting_limit ?? true) && $period) {
+                    $otherOfficial = ProkerUser::query()
+                        ->with('proker:id,counts_toward_plotting_limit')
+                        ->where('user_id', $targetUser->id)
+                        ->where('id', '!=', $prokerUser->id)
+                        ->where('status', ProkerAssignmentStatus::Ditetapkan)
+                        ->whereHas('proker', fn ($q) => $q->active()->where(function ($sub) use ($period): void {
+                            $sub->where('period_id', $period->id)->orWhereNull('period_id');
+                        }))
+                        ->get()
+                        ->filter(fn (ProkerUser $pu): bool => (bool) ($pu->proker?->counts_toward_plotting_limit ?? true))
+                        ->when(
+                            ! $window->count_bph_proker_toward_limit,
+                            fn ($col) => $col->reject(fn (ProkerUser $pu): bool => $pu->level === ProkerMemberLevel::BphProker)
+                        );
+
+                    if (($otherOfficial->count() + 1) > $window->max_prokers) {
+                        return "{$prokerUser->name} akan melebihi batas maksimal {$window->max_prokers} proker pada periode ini.";
+                    }
+
+                    if (($otherOfficial->where('proker_division_id', $division->id)->count() + 1) > $window->max_same_division) {
+                        return "{$prokerUser->name} akan melebihi batas maksimal {$window->max_same_division} pada {$division->name}.";
+                    }
+                }
+            }
+
+            $prokerUser->update([
+                'proker_division_id' => $division->id,
+                'level' => $level,
+                'status' => $newStatus->value,
+                'approved_by' => $request->user()->id,
+                'approved_at' => now(),
+            ]);
+
+            return null;
+        });
+
+        if ($updateError !== null) {
+            return redirect()->back()->withErrors(['committee' => $updateError]);
+        }
 
         return redirect()->back()->with([
             'type' => 'success',
