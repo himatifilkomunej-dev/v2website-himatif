@@ -29,7 +29,10 @@ class PostController extends Controller
 
         $posts = Post::query()
             ->with(['category', 'user'])
-            ->when($search !== '', fn ($q) => $q->where('title', 'like', "%{$search}%"))
+            ->when($search !== '', function ($q) use ($search): void {
+                $pattern = '%'.addcslashes($search, '%_\\').'%';
+                $q->whereRaw("title LIKE ? ESCAPE '\\'", [$pattern]);
+            })
             ->when($statusFilter !== null && $statusFilter !== '', fn ($q) => $q->where('status', (int) $statusFilter))
             ->latest('id')
             ->paginate(15)

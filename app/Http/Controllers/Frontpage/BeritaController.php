@@ -17,9 +17,10 @@ class BeritaController extends Controller
             ->with('category')
             ->published()
             ->when($search !== '', function ($query) use ($search): void {
-                $query->where(function ($sub) use ($search): void {
-                    $sub->where('title', 'like', "%{$search}%")
-                        ->orWhere('body', 'like', "%{$search}%");
+                $pattern = '%'.addcslashes($search, '%_\\').'%';
+                $query->where(function ($sub) use ($pattern): void {
+                    $sub->whereRaw("title LIKE ? ESCAPE '\\'", [$pattern])
+                        ->orWhereRaw("body LIKE ? ESCAPE '\\'", [$pattern]);
                 });
             })
             ->latest('published_at')
