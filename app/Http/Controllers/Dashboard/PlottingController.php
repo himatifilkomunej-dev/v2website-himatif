@@ -1129,18 +1129,6 @@ class PlottingController extends Controller
         }
 
         $period = $proker->period ?? Period::query()->where('is_active', true)->first();
-        $window = $period ? PlottingWindow::query()->where('period_id', $period->id)->first() : null;
-        if ($window?->max_internal_per_proker && isset($validated['quotas']) && is_array($validated['quotas'])) {
-            $totalSie = array_sum(array_map(static fn ($q): int => max(0, (int) ($q ?? 0)), $validated['quotas']));
-            $totalInternal = 3 + $totalSie;
-            if ($totalInternal > $window->max_internal_per_proker) {
-                return $this->plottingErrorResponse(
-                    $request,
-                    "Total panitia internal {$proker->name} ({$totalInternal} orang: 3 BPH + {$totalSie} SIE) melebihi standar maksimal {$window->max_internal_per_proker} orang per proker."
-                );
-            }
-        }
-
         $secondYearCohort = $this->eligibilityService->secondYearCohort($period);
 
         $updates = [
