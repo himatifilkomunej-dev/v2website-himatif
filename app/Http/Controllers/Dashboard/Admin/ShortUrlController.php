@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Dashboard\Admin;
 
+use App\Enums\ProkerAssignmentStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Proker;
 use App\Models\ShortUrl;
@@ -217,7 +218,7 @@ class ShortUrlController extends Controller
 
         $allowed = $user->prokerAssignments()
             ->where('proker_id', (int) $prokerId)
-            ->where('status', \App\Enums\ProkerAssignmentStatus::Ditetapkan)
+            ->where('status', ProkerAssignmentStatus::Ditetapkan)
             ->exists();
 
         abort_unless($allowed, 403, 'Anda hanya dapat menautkan Short URL ke program kerja yang Anda ikuti.');
